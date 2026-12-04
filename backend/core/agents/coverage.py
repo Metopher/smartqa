@@ -8,6 +8,9 @@ Requirement status, from best to worst:
     failing    at least one test failed (see the triage verdicts)
     untested   no test was written or approved for it
     ambiguous  the analyst flagged it as not testable as written
+
+WORKFLOW: step 7 (coverage), the last step. Also used by the API to
+build the results page and the downloadable reports.
 """
 
 import csv
@@ -19,6 +22,7 @@ from core import db
 def build_matrix(project_id, run_id):
     """Return one dict per requirement with its tests, their outcomes and a status."""
     results_by_test = {r["test_case_id"]: r for r in db.list_results(run_id)}
+    fixes = db.latest_fixes(run_id)
     tests_by_req = {}
     for t in db.list_test_cases(project_id, status="approved"):
         tests_by_req.setdefault(t["requirement_id"], []).append(t)
@@ -30,6 +34,7 @@ def build_matrix(project_id, run_id):
             res = results_by_test.get(t["id"], {})
             tests.append({
                 "test_case_id": t["id"],
+                "result_id": res.get("id"),
                 "name": t["name"],
                 "description": t["description"],
                 "code": t["code"],
@@ -38,9 +43,12 @@ def build_matrix(project_id, run_id):
                 "verdict": res.get("verdict"),
                 "explanation": res.get("explanation"),
                 "bug_report": res.get("bug_report"),
+                "fix": fixes.get(res.get("id")),
             })
         matrix.append({
             "requirement_id": req["id"],
+            "change_status": req["change_status"],
+            "source_text": req["source_text"],
             "req_code": req["req_code"],
             "description": req["description"],
             "is_ambiguous": req["is_ambiguous"],

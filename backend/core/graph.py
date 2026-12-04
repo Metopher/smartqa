@@ -1,14 +1,18 @@
 """The SmartQA pipeline as a LangGraph state graph.
 
-    ingest -> analyze -> design -> request_review -> review (pause) -> execute -> triage -> coverage
-                                                        ^          |
-                                                        +----------+
-                                      re-run rewritten tests, at most MAX_TRIAGE_ROUNDS times
+    ingest -> analyze -> design --+--> request_review -> review (PAUSE) --+--> execute -> triage --+--> coverage
+                                  |                                       |       ^              |
+                                  +---- no new tests to review -----------+       +--------------+
+                                                                   rewritten tests re-run, at most
+                                                                   MAX_TRIAGE_ROUNDS times
 
 The state holds only ids and counters; the real data (requirements, tests,
 results) lives in Postgres. The review node pauses the graph with interrupt();
 the paused state is saved by the Postgres checkpointer, so a run can be resumed
 even after the server restarts.
+
+WORKFLOW: the conductor. It calls every other module in order; see
+core/__init__.py for the full map.
 """
 
 import atexit
@@ -30,6 +34,7 @@ class PipelineState(TypedDict, total=False):
     run_id: int
     triage_round: int          # how many rewrite-and-rerun rounds have happened
     rerun_ids: list[int]       # tests to run next (None/empty = all approved tests)
+    fresh: bool                # True = regenerate every requirement and test
 
 
 # ---------- helpers ----------
@@ -66,10 +71,14 @@ def ingest_node(state):
 def analyze_node(state):
     """Requirement Analyst: spec -> requirements in the database."""
     log = _log(state, "analyze")
-    log("Reading the spec...")
-    reqs = analyst.analyze_project(state["project_id"])
+    log("Reading the spec..." + (" (regenerating everything)" if state.get("fresh") else ""))
+    diff = analyst.analyze_project(state["project_id"], fresh=state.get("fresh", False))
+    reqs = db.list_requirements(state["project_id"])
     ambiguous = sum(r["is_ambiguous"] for r in reqs)
     log(f"Found {len(reqs)} requirements ({ambiguous} ambiguous)")
+    for action in ("new", "changed", "unchanged", "removed"):
+        if diff[action]:
+            log(f"Spec diff - {action}: {', '.join(diff[action])}")
     return {}
 
 
@@ -79,6 +88,18 @@ def design_node(state):
     total = designer.design_all_tests(state["project_id"], on_progress=log)
     log(f"Wrote {total} valid tests")
     return {}
+
+
+def after_design(state):
+    """Pause for review only if there are new tests; otherwise go straight to execute.
+
+    In an incremental run where the spec did not change, every test is already
+    reviewed, so there is nothing for a human to approve.
+    """
+    if db.list_test_cases(state["project_id"], status="pending"):
+        return "request_review"
+    progress.report(state["run_id"], "No new tests to review: running the existing suite", "review")
+    return "execute"
 
 
 def request_review_node(state):
@@ -175,7 +196,7 @@ def build_graph(checkpointer=None):
     g.add_edge(START, "ingest")
     g.add_edge("ingest", "analyze")
     g.add_edge("analyze", "design")
-    g.add_edge("design", "request_review")
+    g.add_conditional_edges("design", after_design, ["request_review", "execute"])
     g.add_edge("request_review", "review")
     g.add_edge("review", "execute")
     g.add_edge("execute", "triage")
@@ -222,14 +243,24 @@ def _invoke(run_id, graph_input):
 
 
 def start_run(project_id):
-    """Create a run record and return its id (call execute_run to actually run it)."""
+    """Create a run record and return its id (call execute_run to actually run it).
+
+    A new run re-extracts the requirements and regenerates the tests, which
+    deletes the old tests and therefore the old results. Older runs of the
+    project are removed first, so no run is left showing a half-empty matrix.
+    """
+    db.delete_runs(project_id)
     return db.create_run(project_id)
 
 
-def execute_run(project_id, run_id):
-    """Run the pipeline from the start until the human-review pause."""
+def execute_run(project_id, run_id, fresh=False):
+    """Run the pipeline from the start until the human-review pause (or the end).
+
+    fresh=False (default) is an incremental run: unchanged requirements keep
+    their reviewed tests. fresh=True regenerates every requirement and test.
+    """
     progress.report(run_id, "Run started", "run", kind="status")
-    _invoke(run_id, {"project_id": project_id, "run_id": run_id})
+    _invoke(run_id, {"project_id": project_id, "run_id": run_id, "fresh": fresh})
 
 
 def resume_run(run_id):

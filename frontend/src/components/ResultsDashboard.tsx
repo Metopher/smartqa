@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { api, type MatrixRow, type MatrixTest, type Results } from '../api'
+import FixPanel from './FixPanel'
 import StatusBadge from './StatusBadge'
 
 /** Loads a finished run's results and shows them. */
@@ -78,6 +79,11 @@ function RequirementRow({ row }: { row: MatrixRow }) {
         <td className="px-4 py-3">
           <span className="mr-1 text-slate-400">{open ? '▾' : '▸'}</span>
           <strong>{row.req_code}</strong> {row.description}
+          {row.change_status !== 'unchanged' && (
+            <span className="ml-2">
+              <StatusBadge value={row.change_status} />
+            </span>
+          )}
         </td>
         <td className="px-4 py-3">
           <StatusBadge value={row.status} />
@@ -124,6 +130,9 @@ function TestDetail({ test }: { test: MatrixTest }) {
           <p>
             <strong>Triage:</strong> {test.explanation}
           </p>
+        )}
+        {failed && test.result_id && (test.verdict === 'real_bug' || test.fix) && (
+          <FixPanel resultId={test.result_id} initial={test.fix} />
         )}
         {test.bug_report && (
           <div>

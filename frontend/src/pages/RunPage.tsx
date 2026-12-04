@@ -23,12 +23,12 @@ export default function RunPage({ runId }: { runId: number }) {
   )
 
   // Follow the live progress stream. Each connection replays the whole log, so
-  // the list is cleared first. The server ends the stream with one status event
+  // the list is cleared when the connection opens. The server ends the stream with one status event
   // when the run pauses, finishes or fails; we then close it (otherwise the
   // browser would reconnect on its own).
   useEffect(() => {
-    setEvents([])
     const source = new EventSource(api.eventsUrl(runId))
+    source.onopen = () => setEvents([]) // the server is about to replay the full log
     source.onmessage = (msg) => {
       const event: ProgressEvent = JSON.parse(msg.data)
       if (event.kind === 'status') {
@@ -65,8 +65,8 @@ export default function RunPage({ runId }: { runId: number }) {
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3">
-        <a href="#/" className="text-sm text-slate-500 hover:underline">
-          ← Projects
+        <a href={`#/projects/${run.project_id}`} className="text-sm text-slate-500 hover:underline">
+          ← Project
         </a>
         <h1 className="text-xl font-semibold">Run {run.id}</h1>
         <StatusBadge value={run.status} />

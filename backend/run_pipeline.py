@@ -5,6 +5,9 @@ Examples (from the backend/ folder, venv active):
     python run_pipeline.py --github https://github.com/user/repo --spec spec.md --review
 
 Without --review every generated test is approved automatically.
+
+WORKFLOW: same steps as the browser flow, but the review (step 4) is done
+in the terminal or skipped (everything approved).
 """
 
 import argparse
