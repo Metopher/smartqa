@@ -31,6 +31,9 @@ CREATE TABLE code_chunks (
     embedding   vector(384)
 );
 
+-- Fast nearest-neighbour search on the embeddings (cosine distance)
+CREATE INDEX code_chunks_embedding_idx ON code_chunks USING hnsw (embedding vector_cosine_ops);
+
 
 -- Testable requirements extracted from the spec by the Requirement Analyst
 CREATE TABLE requirements (
@@ -76,5 +79,6 @@ CREATE TABLE results (
     error_message  TEXT,
     verdict        TEXT                             -- only set for failures
                    CHECK (verdict IN ('real_bug', 'broken_test', 'env_issue')),
-    explanation    TEXT
+    explanation    TEXT,
+    bug_report     TEXT                             -- drafted only for real bugs
 );

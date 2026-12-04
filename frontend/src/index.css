@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+/* Code blocks keep their spacing and scroll sideways instead of wrapping. */
+pre {
+  tab-size: 4;
+}

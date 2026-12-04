@@ -1,0 +1,67 @@
+"""Run the whole SmartQA pipeline from the terminal, no UI needed.
+
+Examples (from the backend/ folder, venv active):
+    python run_pipeline.py --zip ../examples/bank_app.zip --spec ../examples/bank_app/spec.md
+    python run_pipeline.py --github https://github.com/user/repo --spec spec.md --review
+
+Without --review every generated test is approved automatically.
+"""
+
+import argparse
+from pathlib import Path
+
+from core import db, graph, ingest
+from core.agents import coverage
+
+
+def parse_args():
+    """Read the command-line options."""
+    p = argparse.ArgumentParser(description="Generate, run and triage tests for a codebase.")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--github", help="GitHub URL of the project to test")
+    source.add_argument("--zip", help="path to a .zip of the project to test")
+    p.add_argument("--spec", required=True, help="path to the requirements file (text/markdown)")
+    p.add_argument("--name", help="project name (default: taken from the source)")
+    p.add_argument("--review", action="store_true", help="approve/reject each test in the terminal")
+    p.add_argument("--out", default="smartqa_report.md", help="where to write the markdown report")
+    return p.parse_args()
+
+
+def review_in_terminal(project_id):
+    """Show each pending test and ask y/n; everything else is approved automatically."""
+    for t in db.list_test_cases(project_id, status="pending"):
+        print(f"\n--- {t['req_code']} · {t['name']}: {t['description']}\n{t['code']}")
+        answer = input("Approve? [Y/n] ").strip().lower()
+        db.update_test_case(t["id"], status="rejected" if answer == "n" else "approved")
+
+
+def main():
+    """Create the project, run until review, approve tests, resume, and write the report."""
+    args = parse_args()
+    source = args.github or args.zip
+    name = args.name or Path(source.rstrip("/")).stem
+    project_id = db.create_project(name, source, Path(args.spec).read_text())
+
+    if args.github:
+        ingest.load_from_github(project_id, args.github)
+    else:
+        ingest.load_from_zip(project_id, args.zip)
+
+    run_id = graph.start_run(project_id)
+    graph.execute_run(project_id, run_id)
+
+    if args.review:
+        review_in_terminal(project_id)
+    else:
+        for t in db.list_test_cases(project_id, status="pending"):
+            db.update_test_case(t["id"], status="approved")
+    graph.resume_run(run_id)
+
+    matrix = coverage.build_matrix(project_id, run_id)
+    report = coverage.to_markdown(db.get_project(project_id), db.get_run(run_id), matrix)
+    Path(args.out).write_text(report)
+    print(f"\nReport written to {args.out} (project {project_id}, run {run_id})")
+
+
+if __name__ == "__main__":
+    main()
