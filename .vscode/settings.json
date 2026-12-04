@@ -1,0 +1,11 @@
+{
+  // Use the backend's virtual environment, so imports and the Run button just work.
+  "python.defaultInterpreterPath": "${workspaceFolder}/backend/.venv/bin/python",
+  "python.terminal.activateEnvironment": true,
+
+  // Testing panel (the flask icon): runs SmartQA's own tests from backend/.
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.cwd": "${workspaceFolder}/backend",
+  "python.testing.pytestArgs": ["tests", "-p", "no:cacheprovider"]
+}
