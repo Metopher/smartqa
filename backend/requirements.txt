@@ -1,4 +1,16 @@
+fastapi==0.165.1
+fastembed==0.9.1
+langchain-core==1.9.0
+langchain-groq==1.2.1
+langgraph-checkpoint-postgres==3.2.1
+langgraph==1.2.25
 pgvector==0.5.1
-psycopg==3.3.9
 psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+psycopg==3.3.9
+pydantic==2.14.4
+pytest-json-report==1.5.0
+pytest==9.2.0
 python-dotenv==1.2.4
+python-multipart==0.0.34
+uvicorn==0.55.0

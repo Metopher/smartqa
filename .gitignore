@@ -15,3 +15,5 @@ frontend/dist/
 
 # Mac
 .DS_Store
+# SmartQA reports written by run_pipeline.py
+smartqa_report.md

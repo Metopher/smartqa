@@ -1,0 +1,19 @@
+# Postgres 17 with pgvector, for anyone without Postgres.app.
+# The schema is loaded automatically the first time the volume is created.
+#   docker compose up -d
+#   DATABASE_URL=postgresql://smartqa:smartqa@localhost:5432/smartqa
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: smartqa
+      POSTGRES_PASSWORD: smartqa
+      POSTGRES_DB: smartqa
+    ports:
+      - "5432:5432"
+    volumes:
+      - smartqa_data:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+
+volumes:
+  smartqa_data:
