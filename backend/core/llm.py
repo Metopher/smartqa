@@ -8,11 +8,13 @@ Every call is recorded in llm_calls for the usage dashboard.
 """
 
 import os
+from pathlib import Path
 import time
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# Always read backend/.env, whichever folder SmartQA is started from.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 # Groq's free tier. Override with GROQ_MODEL in .env if you want another model.
 DEFAULT_MODEL = "openai/gpt-oss-120b"

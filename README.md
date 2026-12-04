@@ -35,6 +35,14 @@ On-demand AI features around the pipeline, in their own **AI Lab** section of ea
 
 Verified with the real model on the bank demo: the auto-fix produced the one-line fix and verified it (15/15 tests pass); mutation testing scored the generated tests 64% (16/25) and its survivors pointed at an untested `amount <= 0` withdrawal; the spec assistant's suggestions included that same case; after editing one requirement, the incremental run regenerated only that one (2 tests to review instead of 18).
 
+## Run it from VS Code (easiest)
+
+1. Make sure Postgres is running and `backend/.env` has `GROQ_API_KEY` and `DATABASE_URL` (steps 1-2 below, once).
+2. Open the `smartqa` folder in VS Code. The interpreter is preset to `backend/.venv` (`.vscode/settings.json`).
+3. Open `backend/start.py` and press the Run button. SmartQA starts on the first free port from 8000 and opens in your browser.
+
+Other one-click entries in **Run and Debug** (Cmd+Shift+D): run the pipeline on the bank or to-do demo, or run SmartQA's own tests. `run_pipeline.py` with no arguments runs the bank demo. The web app is served from `frontend/dist`; build it once with `npm run build` in `frontend/`.
+
 ## Run it
 
 You need Python 3.12+, Node 20+, git, PostgreSQL with pgvector, and a free [Groq API key](https://console.groq.com/keys).

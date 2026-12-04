@@ -9,13 +9,15 @@ WORKFLOW: used by every step. Nothing else in SmartQA writes SQL.
 """
 
 import os
+from pathlib import Path
 
 import psycopg
 from dotenv import load_dotenv
 from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
-load_dotenv()
+# Always read backend/.env, whichever folder SmartQA is started from.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 DATABASE_URL = os.environ["DATABASE_URL"]
 
 

@@ -1,0 +1,40 @@
+{
+  // Run and Debug panel (Cmd+Shift+D): pick one of these and press F5.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SmartQA: start the app",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/backend/start.py",
+      "cwd": "${workspaceFolder}/backend",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "SmartQA: run pipeline on the bank demo",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/backend/run_pipeline.py",
+      "cwd": "${workspaceFolder}/backend",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "SmartQA: run pipeline on the to-do demo",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/backend/run_pipeline.py",
+      "args": ["--zip", "../examples/todo_api.zip", "--spec", "../examples/todo_api/spec.md"],
+      "cwd": "${workspaceFolder}/backend",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "SmartQA: run its own tests",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["-q", "-p", "no:cacheprovider"],
+      "cwd": "${workspaceFolder}/backend",
+      "console": "integratedTerminal"
+    }
+  ]
+}
