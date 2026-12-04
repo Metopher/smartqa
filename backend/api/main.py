@@ -6,6 +6,11 @@ Interactive docs: http://localhost:8000/docs
 
 Long work (an agent run) happens in a background thread; the browser follows
 it live through the Server-Sent Events stream at /api/runs/{id}/events.
+
+WORKFLOW: the entry point for the browser. Creating a project loads the
+code; starting a run calls graph.execute_run in a thread; resume calls
+graph.resume_run after the human review (step 4). The AI Lab routes (spec
+review, fixes, mutation testing, chat, usage) sit at the end of this file.
 """
 
 import ast
@@ -14,6 +19,7 @@ import json
 import shutil
 import tempfile
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -21,10 +27,21 @@ from fastapi.responses import PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from core import db, graph, ingest, progress
-from core.agents import coverage
+from core import db, graph, ingest, mutation, progress
+from core.agents import assistant, coverage, fixer, spec_assistant
 
-app = FastAPI(title="SmartQA", description="Spec + codebase in, tests and bug triage out.")
+@asynccontextmanager
+async def lifespan(_app):
+    """On startup: runs that were 'running' when the server stopped can never finish."""
+    stale = db.fail_interrupted_runs()
+    if stale:
+        print(f"Marked {stale} interrupted run(s) as failed")
+    db.fail_interrupted_mutation_runs()
+    yield
+
+
+app = FastAPI(title="SmartQA", description="Spec + codebase in, tests and bug triage out.",
+              lifespan=lifespan)
 
 FINAL_STATUSES = ("paused", "done", "failed")   # a run in these states is not working
 
@@ -120,13 +137,18 @@ def delete_project(project_id: int):
 # ---------- runs ----------
 
 @app.post("/api/projects/{project_id}/runs", status_code=201)
-def start_run(project_id: int):
-    """Start a new pipeline run in the background; returns its id right away."""
+def start_run(project_id: int, fresh: bool = False):
+    """Start a new pipeline run in the background; returns its id right away.
+
+    The new run replaces the project's previous runs (see graph.start_run).
+    By default it is incremental: requirements whose spec text did not change
+    keep their reviewed tests. ?fresh=true regenerates everything.
+    """
     _project_or_404(project_id)
     if any(r["status"] in ("running", "paused") for r in db.list_runs(project_id)):
         raise HTTPException(409, "This project already has a run in progress")
     run_id = graph.start_run(project_id)
-    _in_background(graph.execute_run, project_id, run_id)
+    _in_background(graph.execute_run, project_id, run_id, fresh)
     return {"run_id": run_id}
 
 
@@ -239,6 +261,124 @@ def report_csv(run_id: int):
     text = coverage.to_csv(coverage.build_matrix(run["project_id"], run_id))
     return PlainTextResponse(text, media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="smartqa_run_{run_id}.csv"'})
+
+
+# ---------- AI Lab ----------
+
+def _ai(func, *args):
+    """Call an AI Lab function; turn LLM failures (rate limit, bad key) into a clear 502."""
+    try:
+        return func(*args)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"AI request failed: {type(e).__name__}: {str(e)[:300]}") from e
+
+
+class SpecUpdate(BaseModel):
+    """Body of PUT /api/projects/{id}/spec."""
+    spec: str
+
+
+@app.put("/api/projects/{project_id}/spec")
+def update_spec(project_id: int, body: SpecUpdate):
+    """Replace the project's spec. The next run diffs it against the old requirements."""
+    _project_or_404(project_id)
+    if not body.spec.strip():
+        raise HTTPException(400, "The spec cannot be empty")
+    db.update_project_spec(project_id, body.spec)
+    return db.get_project(project_id)
+
+
+@app.post("/api/projects/{project_id}/spec/review")
+def review_spec(project_id: int):
+    """Spec Assistant: missing requirements found in the code + testable rewrites."""
+    _project_or_404(project_id)
+    if db.count_chunks(project_id) == 0:
+        raise HTTPException(409, "Run the pipeline once first, so the code is indexed")
+    return _ai(spec_assistant.review_spec, project_id)
+
+
+@app.post("/api/results/{result_id}/fix")
+def fix_result(result_id: int):
+    """Fixer: propose a patch for a failed test and verify it by re-running all tests."""
+    if not db.get_result(result_id):
+        raise HTTPException(404, "Result not found")
+    return _ai(fixer.fix_and_verify, result_id)
+
+
+@app.post("/api/projects/{project_id}/mutation", status_code=201)
+def start_mutation(project_id: int):
+    """Start mutation testing in the background (needs a finished run with passing tests)."""
+    _project_or_404(project_id)
+    latest = db.latest_mutation_run(project_id)
+    if latest and latest["status"] == "running":
+        raise HTTPException(409, "Mutation testing is already running")
+    mutation_run_id = db.create_mutation_run(project_id)
+    _in_background(_mutation_job, project_id, mutation_run_id)
+    return {"mutation_run_id": mutation_run_id}
+
+
+def _mutation_job(project_id, mutation_run_id):
+    """Background job: run mutation testing and record a failure instead of crashing."""
+    try:
+        mutation.run_mutation_testing(project_id, mutation_run_id)
+    except Exception as e:  # noqa: BLE001
+        db.update_mutation_run(mutation_run_id, status="failed", message=f"{type(e).__name__}: {e}")
+
+
+@app.get("/api/projects/{project_id}/mutation")
+def get_mutation(project_id: int):
+    """Return the latest mutation-testing session with its mutants and score."""
+    _project_or_404(project_id)
+    run = db.latest_mutation_run(project_id)
+    if run:
+        run["score"] = round(100 * run["killed"] / run["total"]) if run["total"] else None
+    return run
+
+
+class Question(BaseModel):
+    """Body of POST /api/projects/{id}/chat."""
+    question: str
+
+
+@app.get("/api/projects/{project_id}/chat")
+def chat_history(project_id: int):
+    """Return the project's chat history with Ask SmartQA."""
+    _project_or_404(project_id)
+    return db.list_chat_messages(project_id)
+
+
+@app.post("/api/projects/{project_id}/chat")
+def chat(project_id: int, body: Question):
+    """Ask SmartQA a question about the project's code and test results."""
+    _project_or_404(project_id)
+    if not body.question.strip():
+        raise HTTPException(400, "Ask a question")
+    if db.count_chunks(project_id) == 0:
+        raise HTTPException(409, "Run the pipeline once first, so the code is indexed")
+    return _ai(assistant.ask, project_id, body.question.strip())
+
+
+@app.delete("/api/projects/{project_id}/chat", status_code=204)
+def clear_chat(project_id: int):
+    """Forget the project's chat history."""
+    _project_or_404(project_id)
+    db.clear_chat(project_id)
+
+
+@app.get("/api/projects/{project_id}/usage")
+def usage(project_id: int):
+    """LLM usage for the project: per agent, totals, and the latest calls."""
+    _project_or_404(project_id)
+    by_agent = db.usage_by_agent(project_id)
+    totals = {
+        "calls": sum(a["calls"] for a in by_agent),
+        "input_tokens": sum(a["input_tokens"] or 0 for a in by_agent),
+        "output_tokens": sum(a["output_tokens"] or 0 for a in by_agent),
+        "failures": sum(a["failures"] for a in by_agent),
+    }
+    return {"by_agent": by_agent, "totals": totals, "recent": db.recent_llm_calls(project_id)}
 
 
 # ---------- frontend ----------

@@ -3,6 +3,9 @@
     real_bug     -> the code breaks the requirement; we draft a bug report
     broken_test  -> the test itself is wrong; we return a rewritten test
     env_issue    -> missing package, timeout, etc.; nothing to fix in code or test
+
+WORKFLOW: step 6 (triage). Input: failed results from step 5. Output:
+verdicts on those results; rewritten tests are sent back to step 5.
 """
 
 from typing import Literal
@@ -49,7 +52,7 @@ def triage_failure(project_id, requirement, test_code, error):
         f"Error output:\n```\n{error or '(none)'}\n```\n\n"
         f"Relevant application code:\n\n{format_chunks(chunks)}"
     )
-    return ask_structured(TriageVerdict, SYSTEM_PROMPT, prompt)
+    return ask_structured(TriageVerdict, SYSTEM_PROMPT, prompt, agent="triage", project_id=project_id)
 
 
 def triage_run(project_id, run_id, only_test_ids=None, on_progress=print):

@@ -3,6 +3,8 @@
 Agents call report(run_id, ...) as they work; the API's /events stream reads
 them with events_since(). Messages are kept in memory (they are only needed
 while someone is watching) and also printed to the terminal.
+
+WORKFLOW: every step reports here; api/main.py streams it to the browser.
 """
 
 import threading

@@ -3,9 +3,13 @@
     load_from_github / load_from_zip  ->  code lands in workspace/project_<id>/
     chunk_project                     ->  function-sized pieces with line numbers
     ingest_project                    ->  embeds the chunks and saves them to pgvector
+
+WORKFLOW: step 1 (ingest). Called by the API when a project is created
+(load_*) and by graph.ingest_node at the start of every run (ingest_project).
 """
 
 import ast
+import os
 import shutil
 import subprocess
 import zipfile
@@ -33,14 +37,28 @@ def project_dir(project_id):
 
 
 def load_from_github(project_id, url):
-    """Clone a GitHub repo (latest commit only) into the project's folder."""
+    """Clone a public git repo (latest commit only) into the project's folder.
+
+    Only https:// URLs are accepted: a "URL" such as --upload-pack=<cmd> would
+    otherwise be read by git as an option and run a command. The "--" also tells
+    git that everything after it is a URL/path, never an option.
+    GIT_TERMINAL_PROMPT=0 makes a private repo fail at once instead of hanging
+    on a password prompt.
+    """
+    url = url.strip()
+    if not url.startswith("https://"):
+        raise ValueError("Only https:// git URLs are supported")
     target = project_dir(project_id)
     shutil.rmtree(target, ignore_errors=True)
     WORKSPACE.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["git", "clone", "--depth", "1", url, str(target)],
-        check=True, capture_output=True, text=True, timeout=300,
-    )
+    try:
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "--", url, str(target)],
+            check=True, capture_output=True, text=True, timeout=300,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except subprocess.CalledProcessError as e:
+        raise ValueError(f"git clone failed: {e.stderr.strip()[-500:]}") from e
     return target
 
 

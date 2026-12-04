@@ -19,6 +19,8 @@ export default function HomePage() {
 
   /** Start a new run for a project and open its live view. */
   async function startRun(projectId: number) {
+    const hasRun = projects.find((p) => p.id === projectId)?.latest_run
+    if (hasRun && !confirm('Start a new run? Unchanged requirements keep their reviewed tests; only new or changed ones get new tests. It replaces the previous run\'s results.')) return
     try {
       const { run_id } = await api.startRun(projectId)
       navigate(`/runs/${run_id}`)
@@ -55,6 +57,12 @@ export default function HomePage() {
                 {p.latest_run && <StatusBadge value={p.latest_run.status} />}
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  className="rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50"
+                  onClick={() => navigate(`/projects/${p.id}`)}
+                >
+                  Open project · AI Lab
+                </button>
                 {p.latest_run && (
                   <button
                     className="rounded border border-slate-300 px-3 py-1.5 text-sm hover:bg-slate-50"

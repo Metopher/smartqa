@@ -5,6 +5,9 @@ For each requirement:
   2. Ask the LLM for tests (happy path, edge cases, error cases).
   3. Validate each test with ast.parse and `pytest --collect-only`.
   4. Send invalid tests back to the LLM with the error, up to MAX_RETRIES times.
+
+WORKFLOW: step 3 (design). Input: requirements from step 2. Output: rows
+in test_cases with status 'pending', reviewed by a human in step 4.
 """
 
 import ast
@@ -51,6 +54,7 @@ Rules:
 - Test what the REQUIREMENT says, not what the code happens to do. If the code
   disagrees with the requirement, the test must fail: that is how bugs are found.
 - Write 2 to 4 tests: the happy path, edge cases and error cases.
+  Each test checks ONE scenario, so a failure points at one behaviour.
 - Boundary values: when a requirement has a limit (a maximum, a minimum, "larger
   than", "at least"), test the exact limit AND the smallest step past it
   (e.g. balance 10: withdraw 10 must work, withdraw 11 must be rejected).
@@ -86,12 +90,13 @@ def validate_test(project_root, test):
     return None if ok else f"pytest --collect-only failed:\n{error}"
 
 
-def repair_test(test, error, context):
+def repair_test(test, error, context, project_id=None):
     """Ask the LLM to fix a test, showing it the validation error."""
     answer = ask_structured(
         FixedTest, SYSTEM_PROMPT,
         f"{context}\n\nThis test file is invalid:\n```python\n{test.code}\n```\n\n"
         f"Error:\n{error}\n\nReturn the corrected file. Keep the function name {test.name}.",
+        agent="designer", project_id=project_id,
     )
     return GeneratedTest(name=test.name, description=test.description, code=answer.code)
 
@@ -104,6 +109,7 @@ def design_tests_for(project_id, requirement, on_progress=print):
         TestSuite, SYSTEM_PROMPT,
         f"{context}\n\nRequirement {requirement['req_code']}: {requirement['description']}\n\n"
         "Write the tests.",
+        agent="designer", project_id=project_id,
     )
 
     saved = 0
@@ -113,7 +119,7 @@ def design_tests_for(project_id, requirement, on_progress=print):
         while error and attempt < MAX_RETRIES:
             attempt += 1
             on_progress(f"{requirement['req_code']}: {test.name} invalid, retry {attempt}/{MAX_RETRIES}")
-            test = repair_test(test, error, context)
+            test = repair_test(test, error, context, project_id)
             error = validate_test(root, test)
 
         if error:
@@ -125,11 +131,19 @@ def design_tests_for(project_id, requirement, on_progress=print):
 
 
 def design_all_tests(project_id, on_progress=print):
-    """Write tests for every non-ambiguous requirement of the project."""
+    """Write tests for every non-ambiguous requirement that has none yet.
+
+    Requirements left unchanged by a spec update keep their reviewed tests,
+    so only new and changed requirements cost LLM calls (incremental runs).
+    """
     total = 0
     for req in db.list_requirements(project_id):
         if req["is_ambiguous"]:
             on_progress(f"{req['req_code']}: skipped (ambiguous)")
+            continue
+        existing = db.count_tests_of_requirement(req["id"])
+        if existing:
+            on_progress(f"{req['req_code']}: unchanged, keeping its {existing} test(s)")
             continue
         count = design_tests_for(project_id, req, on_progress)
         on_progress(f"{req['req_code']}: {count} test(s) written")

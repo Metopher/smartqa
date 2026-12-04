@@ -4,6 +4,8 @@ Rules followed everywhere below:
   * Rows come back as dicts (dict_row), e.g. row["id"].
   * Values are always passed as %s parameters, never formatted into the SQL.
   * Each function opens its own short connection; `with` commits on success.
+
+WORKFLOW: used by every step. Nothing else in SmartQA writes SQL.
 """
 
 import os
@@ -128,15 +130,52 @@ def delete_requirements(project_id):
         conn.execute("DELETE FROM requirements WHERE project_id = %s", (project_id,))
 
 
-def add_requirement(project_id, req_code, description, is_ambiguous=False, notes=None):
+def add_requirement(project_id, req_code, description, is_ambiguous=False, notes=None,
+                    source_text=None, change_status="new"):
     """Insert one requirement and return its new id."""
     with get_conn() as conn:
         row = conn.execute(
-            """INSERT INTO requirements (project_id, req_code, description, is_ambiguous, notes)
-               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
-            (project_id, req_code, description, is_ambiguous, notes),
+            """INSERT INTO requirements
+                   (project_id, req_code, description, is_ambiguous, notes, source_text, change_status)
+               VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (project_id, req_code, description, is_ambiguous, notes, source_text, change_status),
         ).fetchone()
         return row["id"]
+
+
+def update_requirement(requirement_id, req_code, description, is_ambiguous, notes,
+                       source_text, change_status):
+    """Overwrite one requirement's fields (used by the spec diff)."""
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE requirements
+               SET req_code = %s, description = %s, is_ambiguous = %s, notes = %s,
+                   source_text = %s, change_status = %s
+               WHERE id = %s""",
+            (req_code, description, is_ambiguous, notes, source_text, change_status, requirement_id),
+        )
+
+
+def delete_requirement(requirement_id):
+    """Delete one requirement (cascades to its tests and their results)."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM requirements WHERE id = %s", (requirement_id,))
+
+
+def delete_tests_of_requirement(requirement_id):
+    """Delete a requirement's tests, so the designer writes new ones for it."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM test_cases WHERE requirement_id = %s", (requirement_id,))
+
+
+def count_tests_of_requirement(requirement_id):
+    """Return how many tests (any status) a requirement has."""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT count(*) AS n FROM test_cases WHERE requirement_id = %s",
+            (requirement_id,),
+        ).fetchone()
+        return row["n"]
 
 
 def list_requirements(project_id):
@@ -226,6 +265,25 @@ def list_runs(project_id):
         ).fetchall()
 
 
+def delete_runs(project_id):
+    """Remove all runs of a project (cascades to their results)."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM runs WHERE project_id = %s", (project_id,))
+
+
+def fail_interrupted_runs():
+    """Mark runs left 'running' (the server stopped mid-run) as failed.
+
+    Paused runs are untouched: their state is checkpointed and can resume.
+    Returns how many runs were marked.
+    """
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE runs SET status = 'failed', finished_at = now() WHERE status = 'running'"
+        )
+        return cur.rowcount
+
+
 def set_run_status(run_id, status):
     """Set a run's status; 'done' and 'failed' also stamp finished_at."""
     with get_conn() as conn:
@@ -269,6 +327,22 @@ def set_verdict(result_id, verdict, explanation, bug_report=None):
         )
 
 
+def get_result(result_id):
+    """Return one result joined with its test and requirement, or None."""
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT res.*, t.name AS test_name, t.code AS test_code,
+                      r.id AS requirement_id, r.req_code, r.description AS requirement,
+                      ru.project_id
+               FROM results res
+               JOIN test_cases t   ON t.id = res.test_case_id
+               JOIN requirements r ON r.id = t.requirement_id
+               JOIN runs ru        ON ru.id = res.run_id
+               WHERE res.id = %s""",
+            (result_id,),
+        ).fetchone()
+
+
 def list_results(run_id):
     """Return every result of a run, joined with its test and requirement."""
     with get_conn() as conn:
@@ -283,3 +357,164 @@ def list_results(run_id):
                ORDER BY r.id, t.id""",
             (run_id,),
         ).fetchall()
+
+
+def latest_run(project_id):
+    """Return the project's newest run, or None."""
+    runs = list_runs(project_id)
+    return runs[0] if runs else None
+
+
+# ---------- llm_calls (usage tracking) ----------
+
+def add_llm_call(project_id, agent, model, input_tokens, output_tokens, latency_ms, ok):
+    """Record one LLM call for the usage dashboard."""
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO llm_calls
+                   (project_id, agent, model, input_tokens, output_tokens, latency_ms, ok)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (project_id, agent, model, input_tokens, output_tokens, latency_ms, ok),
+        )
+
+
+def usage_by_agent(project_id):
+    """Sum calls, tokens, latency and failures per agent for one project."""
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT agent, count(*) AS calls,
+                      sum(input_tokens) AS input_tokens, sum(output_tokens) AS output_tokens,
+                      round(avg(latency_ms)) AS avg_latency_ms,
+                      count(*) FILTER (WHERE NOT ok) AS failures
+               FROM llm_calls WHERE project_id = %s
+               GROUP BY agent ORDER BY sum(input_tokens + output_tokens) DESC""",
+            (project_id,),
+        ).fetchall()
+
+
+def recent_llm_calls(project_id, limit=20):
+    """Return the project's latest LLM calls, newest first."""
+    with get_conn() as conn:
+        return conn.execute(
+            """SELECT * FROM llm_calls WHERE project_id = %s
+               ORDER BY id DESC LIMIT %s""",
+            (project_id, limit),
+        ).fetchall()
+
+
+# ---------- fixes (verified auto-fix) ----------
+
+def add_fix(result_id, explanation, diff, target_passed, tests_passed, tests_failed,
+            regressions, verified):
+    """Store a proposed patch and its verification outcome; return the new row."""
+    with get_conn() as conn:
+        return conn.execute(
+            """INSERT INTO fixes (result_id, explanation, diff, target_passed, tests_passed,
+                                  tests_failed, regressions, verified)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING *""",
+            (result_id, explanation, diff, target_passed, tests_passed, tests_failed,
+             regressions, verified),
+        ).fetchone()
+
+
+def latest_fixes(run_id):
+    """Return {result_id: newest fix} for every result of a run that has a fix."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT DISTINCT ON (f.result_id) f.*
+               FROM fixes f JOIN results r ON r.id = f.result_id
+               WHERE r.run_id = %s
+               ORDER BY f.result_id, f.id DESC""",
+            (run_id,),
+        ).fetchall()
+        return {row["result_id"]: row for row in rows}
+
+
+# ---------- mutation testing ----------
+
+def create_mutation_run(project_id):
+    """Start a mutation-testing session and return its id."""
+    with get_conn() as conn:
+        return conn.execute(
+            "INSERT INTO mutation_runs (project_id) VALUES (%s) RETURNING id",
+            (project_id,),
+        ).fetchone()["id"]
+
+
+def update_mutation_run(mutation_run_id, status=None, total=None, killed=None, message=None):
+    """Update a mutation session's counters/status; None keeps the old value."""
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE mutation_runs
+               SET status  = COALESCE(%s, status),
+                   total   = COALESCE(%s, total),
+                   killed  = COALESCE(%s, killed),
+                   message = COALESCE(%s, message),
+                   finished_at = CASE WHEN %s IN ('done', 'failed') THEN now() ELSE finished_at END
+               WHERE id = %s""",
+            (status, total, killed, message, status, mutation_run_id),
+        )
+
+
+def add_mutant(mutation_run_id, file_path, line, description, source_line, killed, killed_by):
+    """Store one mutant and whether the tests caught it."""
+    with get_conn() as conn:
+        conn.execute(
+            """INSERT INTO mutants (mutation_run_id, file_path, line, description,
+                                    source_line, killed, killed_by)
+               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            (mutation_run_id, file_path, line, description, source_line, killed, killed_by),
+        )
+
+
+def latest_mutation_run(project_id):
+    """Return the newest mutation session of a project with its mutants, or None."""
+    with get_conn() as conn:
+        run = conn.execute(
+            "SELECT * FROM mutation_runs WHERE project_id = %s ORDER BY id DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        if run:
+            run["mutants"] = conn.execute(
+                "SELECT * FROM mutants WHERE mutation_run_id = %s ORDER BY killed, file_path, line",
+                (run["id"],),
+            ).fetchall()
+        return run
+
+
+def fail_interrupted_mutation_runs():
+    """Mark mutation sessions left 'running' by a server stop as failed."""
+    with get_conn() as conn:
+        conn.execute(
+            """UPDATE mutation_runs SET status = 'failed', finished_at = now(),
+                      message = 'Interrupted by a server restart'
+               WHERE status = 'running'"""
+        )
+
+
+# ---------- chat (Ask SmartQA) ----------
+
+def add_chat_message(project_id, role, content):
+    """Append one chat message (role 'user' or 'assistant')."""
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO chat_messages (project_id, role, content) VALUES (%s, %s, %s)",
+            (project_id, role, content),
+        )
+
+
+def list_chat_messages(project_id, limit=50):
+    """Return the project's chat history, oldest first (last `limit` messages)."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """SELECT * FROM chat_messages WHERE project_id = %s
+               ORDER BY id DESC LIMIT %s""",
+            (project_id, limit),
+        ).fetchall()
+        return list(reversed(rows))
+
+
+def clear_chat(project_id):
+    """Delete a project's chat history."""
+    with get_conn() as conn:
+        conn.execute("DELETE FROM chat_messages WHERE project_id = %s", (project_id,))

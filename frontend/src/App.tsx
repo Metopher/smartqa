@@ -1,4 +1,18 @@
+// WORKFLOW (browser side)
+//   HomePage   create a project (POST /api/projects), then "Start new run"
+//              (POST /api/projects/{id}/runs) -> navigates to #/runs/{id}
+//   ProjectPage  #/projects/{id}/{tab}: Overview, Spec, and the AI Lab section
+//              (spec assistant, mutation testing, Ask SmartQA chat, LLM usage)
+//   RunPage    follows the run live (GET /api/runs/{id}/events) and shows:
+//                running -> LiveLog
+//                paused  -> ReviewPanel: approve/edit/reject tests, then "Continue run"
+//                           (POST /api/runs/{id}/resume) reopens the live stream
+//                done    -> ResultsDashboard: matrix, failure details, downloads,
+//                           and an AI Lab auto-fix panel under each real bug
+//   All HTTP calls go through api.ts.
+
 import HomePage from './pages/HomePage'
+import ProjectPage from './pages/ProjectPage'
 import RunPage from './pages/RunPage'
 import { useRoute } from './router'
 
@@ -19,7 +33,9 @@ export default function App() {
         </div>
       </header>
       <main className="mx-auto max-w-6xl px-6 py-8">
-        {route.page === 'run' ? <RunPage key={route.runId} runId={route.runId} /> : <HomePage />}
+        {route.page === 'run' && <RunPage key={route.runId} runId={route.runId} />}
+        {route.page === 'project' && <ProjectPage key={route.projectId} projectId={route.projectId} tab={route.tab} />}
+        {route.page === 'home' && <HomePage />}
       </main>
     </div>
   )
